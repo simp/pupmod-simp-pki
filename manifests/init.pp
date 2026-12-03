@@ -61,11 +61,13 @@
 #   * **WARNING:** This is destructive. It also deletes any key material an
 #     administrator placed in these directories by hand. Removed files are not
 #     backed up to a filebucket.
-#   * The purge only happens when both key sources are ``puppet:///modules/``
-#     URLs and both files exist on the server, so a missing key never leaves
-#     the host without one. Otherwise a warning is logged and nothing is
-#     purged.
-#   * ``pki::copy`` reads the same Hiera key to purge the copies it makes.
+#   * The purge runs only after both keys were retrieved in the same run. If
+#     either key can't be retrieved, nothing is purged.
+#   * When ``certname`` differs from the host's FQDN, the FQDN-named key pair
+#     is kept too, because other modules read keys named after the FQDN by
+#     default.
+#   * ``pki::copy`` resources that copy ``$base`` purge their ``private`` and
+#     ``public`` copies to match.
 #   * Off by default, and it has never been on by default, so a
 #     ``simp:defaults`` compliance profile must not enable it.
 #
@@ -139,39 +141,12 @@ class pki (
     require => File[$_base_parent],
   }
 
-  # Purge only when both keys can be found on the server. Otherwise the old
-  # key would be removed even though the new one can't be downloaded, leaving
-  # the host with no key at all.
-  if $purge_key_dirs {
-    $_keys_found = [$_private_key_source, $_public_key_source].all |$source| {
-      $source =~ /\Apuppet:\/\/\/modules\// and find_file(regsubst($source, '\Apuppet:///modules/', '')) =~ NotUndef
-    }
-
-    unless $_keys_found {
-      warning("pki: not purging ${private_key_dir} or ${public_key_dir}: the key sources '${_private_key_source}' and '${_public_key_source}' must both be puppet:///modules/ URLs for files that exist on the server")
-    }
-  }
-  else {
-    $_keys_found = false
-  }
-
-  $_key_dir_purge = $_keys_found ? {
-    true    => {
-      'recurse' => true,
-      'purge'   => true,
-      'force'   => true,
-      'backup'  => false,
-    },
-    default => {},
-  }
-
   file { $private_key_dir:
     ensure => 'directory',
     owner  => 'root',
     group  => 'root',
     mode   => '0550',
     tag    => 'firstrun',
-    *      => $_key_dir_purge,
   }
 
   file { $public_key_dir:
@@ -180,7 +155,6 @@ class pki (
     group  => 'root',
     mode   => '0555',
     tag    => 'firstrun',
-    *      => $_key_dir_purge,
   }
 
   file { $private_key:
@@ -201,6 +175,39 @@ class pki (
     tag       => 'firstrun',
     seltype   => 'cert_t',
     show_diff => false,
+  }
+
+  if $purge_key_dirs {
+    # Keep this host's key pair. When the certname isn't the FQDN, also keep
+    # the FQDN-named pair, which other modules read by default.
+    $_fqdn = $facts.dig('networking', 'fqdn')
+    $_key_names = ($_fqdn =~ String[1] and $_fqdn != $certname) ? {
+      true    => [$certname, $_fqdn],
+      default => [$certname],
+    }
+
+    $_key_dirs = {
+      $private_key_dir => 'pem',
+      $public_key_dir  => 'pub',
+    }
+
+    $_key_dirs.each |$dir, $ext| {
+      # find's -name takes a glob, so escape any glob characters in the names
+      $_keep = $_key_names.map |$key_name| {
+        ['!', '-name', regsubst("${key_name}.${ext}", '([\\\\*?\[])', '\\\\\1', 'G')]
+      }
+      $_find = ['/usr/bin/find', $dir, '-mindepth', '1', '-maxdepth', '1'] + flatten($_keep)
+
+      # Requiring both keys means the purge is skipped when either key can't
+      # be retrieved, so the host is never left without a key.
+      exec { "pki purge ${dir}":
+        command => $_find + ['-exec', '/usr/bin/rm', '-rf', '--', '{}', '+'],
+        # find exits non-zero when its -exec command fails, so this succeeds
+        # only when there is nothing to remove
+        unless  => [$_find + ['-exec', '/usr/bin/false', '{}', '+']],
+        require => File[$private_key, $public_key],
+      }
+    }
   }
 
   # This is a temporary holding space for certs coming from the Puppet server.

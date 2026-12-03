@@ -32,6 +32,7 @@ describe 'pki' do
     context "on #{os}" do
       context 'with default parameters' do
         it { is_expected.not_to contain_class('auditd') }
+        it { is_expected.to have_exec_resource_count(0) }
         it_behaves_like 'pki = simp'
       end
 
@@ -42,39 +43,73 @@ describe 'pki' do
         it_behaves_like 'pki = simp'
       end
 
-      context 'with purge_key_dirs => true and both keys on the server' do
+      context 'with purge_key_dirs => true' do
         let(:params) { { purge_key_dirs: true } }
 
-        # Answer "found" for this host's two keys only, so a wrong key path
-        # makes find_file return undef and the purge assertions fail
-        before(:each) do
-          allow(Puppet::Parser::Files).to receive(:find_file).and_call_original
-          ['test.example.domain.pem', 'test.example.domain.pub'].each do |key|
-            allow(Puppet::Parser::Files).to receive(:find_file)
-              .with("pki_files/keydist/test.example.domain/#{key}", anything)
-              .and_return(__FILE__)
+        # The key directories themselves are managed exactly as before
+        it_behaves_like 'pki = simp'
+
+        { 'private' => 'pem', 'public' => 'pub' }.each do |dir, ext|
+          context "the #{dir} purge" do
+            let(:find) do
+              ['/usr/bin/find', "/etc/pki/simp/x509/#{dir}", '-mindepth', '1', '-maxdepth', '1', '!', '-name', "test.example.domain.#{ext}"]
+            end
+
+            it {
+              is_expected.to create_exec("pki purge /etc/pki/simp/x509/#{dir}").with(
+                command: find + ['-exec', '/usr/bin/rm', '-rf', '--', '{}', '+'],
+                unless: [find + ['-exec', '/usr/bin/false', '{}', '+']],
+              )
+            }
+
+            # A failure retrieving either key skips the purge of both directories
+            it {
+              is_expected.to create_exec("pki purge /etc/pki/simp/x509/#{dir}")
+                .that_requires('File[/etc/pki/simp/x509/private/test.example.domain.pem]')
+                .that_requires('File[/etc/pki/simp/x509/public/test.example.domain.pub]')
+            }
           end
         end
+      end
+
+      context 'with purge_key_dirs => true and a certname that is not the FQDN' do
+        let(:params) { { purge_key_dirs: true, certname: 'new.example.domain' } }
 
         it { is_expected.to compile.with_all_deps }
 
-        ['private', 'public'].each do |dir|
-          it {
-            is_expected.to create_file("/etc/pki/simp/x509/#{dir}")
-              .with_recurse(true).with_purge(true).with_force(true).with_backup(false)
-          }
-        end
+        it {
+          is_expected.to create_exec('pki purge /etc/pki/simp/x509/private').with_command(
+            [
+              '/usr/bin/find', '/etc/pki/simp/x509/private', '-mindepth', '1', '-maxdepth', '1',
+              '!', '-name', 'new.example.domain.pem', '!', '-name', 'test.example.domain.pem',
+              '-exec', '/usr/bin/rm', '-rf', '--', '{}', '+'
+            ],
+          )
+        }
+
+        it {
+          is_expected.to create_exec('pki purge /etc/pki/simp/x509/public')
+            .that_requires('File[/etc/pki/simp/x509/private/new.example.domain.pem]')
+            .that_requires('File[/etc/pki/simp/x509/public/new.example.domain.pub]')
+        }
       end
 
-      context 'with purge_key_dirs => true and no keys on the server for this certname' do
-        let(:params) { { purge_key_dirs: true, certname: 'missing.example.domain' } }
+      context 'with purge_key_dirs => true and glob characters in the certname' do
+        let(:params) { { purge_key_dirs: true, certname: 'odd*name?[x]' } }
 
-        it { is_expected.to compile.with_all_deps }
-        it { is_expected.to create_file('/etc/pki/simp/x509/private').without_purge.without_recurse }
-        it { is_expected.to create_file('/etc/pki/simp/x509/public').without_purge.without_recurse }
+        it {
+          is_expected.to create_exec('pki purge /etc/pki/simp/x509/private')
+            .with_command(
+              [
+                '/usr/bin/find', '/etc/pki/simp/x509/private', '-mindepth', '1', '-maxdepth', '1',
+                '!', '-name', 'odd\\*name\\?\\[x].pem', '!', '-name', 'test.example.domain.pem',
+                '-exec', '/usr/bin/rm', '-rf', '--', '{}', '+'
+              ],
+            )
+        }
       end
 
-      context 'with purge_key_dirs => true and key sources that cannot be checked' do
+      context 'with key sources that are not puppet:///modules/ URLs' do
         let(:params) do
           {
             purge_key_dirs: true,
@@ -85,8 +120,8 @@ describe 'pki' do
         end
 
         it { is_expected.to compile.with_all_deps }
-        it { is_expected.to create_file('/etc/pki/simp/x509/private').without_purge.without_recurse }
-        it { is_expected.to create_file('/etc/pki/simp/x509/public').without_purge.without_recurse }
+        it { is_expected.to create_exec('pki purge /etc/pki/simp/x509/private') }
+        it { is_expected.to create_exec('pki purge /etc/pki/simp/x509/public') }
       end
 
       [true, false].each do |pki|

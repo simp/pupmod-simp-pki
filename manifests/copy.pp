@@ -59,35 +59,16 @@
 # @param group
 #   The group of the directories/files that get copied
 #
-# @param purge_key_dirs
-#   Remove files from the ``private`` and ``public`` copies that are no longer
-#   in ``$source``, so a key removed from the source is also removed here
-#
-#   * **WARNING:** This is destructive. It also deletes anything placed in
-#     those copies by hand. Removed files are not backed up to a filebucket.
-#   * Defaults to the ``pki::purge_key_dirs`` Hiera key, so one setting
-#     controls both the source directories and every copy.
-#
 # @author Trevor Vaughan <tvaughan@onyxpoint.com>
 #
 define pki::copy (
-  Variant[Boolean,Enum['simp']]  $pki            = simplib::lookup('simp_options::pki', { 'default_value' => false }),
-  String                         $source         = simplib::lookup('simp_options::pki::source', { 'default_value' => '/etc/pki/simp/x509' }),
-  Optional[Stdlib::Absolutepath] $destination    = undef,
-  String                         $owner          = 'root',
-  String                         $group          = 'root',
-  Boolean                        $purge_key_dirs = simplib::lookup('pki::purge_key_dirs', { 'default_value' => false }),
+  Variant[Boolean,Enum['simp']]  $pki         = simplib::lookup('simp_options::pki', { 'default_value' => false }),
+  String                         $source      = simplib::lookup('simp_options::pki::source', { 'default_value' => '/etc/pki/simp/x509' }),
+  Optional[Stdlib::Absolutepath] $destination = undef,
+  String                         $owner       = 'root',
+  String                         $group       = 'root',
 ) {
   include 'pki::copy::apps_dir'
-
-  $_key_dir_purge = $purge_key_dirs ? {
-    true    => {
-      'purge'  => true,
-      'force'  => true,
-      'backup' => false,
-    },
-    default => {},
-  }
 
   if !$pki {
     if !$destination {
@@ -131,6 +112,26 @@ define pki::copy (
       include 'pki'
       Class['pki'] -> Pki::Copy[$name]
     }
+  }
+
+  # Follow pki::purge_key_dirs only for copies of the pki class's own key
+  # directories, and only once the class has finished. The pki class must be
+  # in the catalog; this define includes it only when $pki is 'simp'.
+  $_purge_key_dirs = $pki and defined(Class['pki']) and $pki::purge_key_dirs and $source == $pki::base
+
+  if $_purge_key_dirs {
+    if $pki != 'simp' {
+      Class['pki'] -> Pki::Copy[$name]
+    }
+
+    $_key_dir_purge = {
+      'purge'  => true,
+      'force'  => true,
+      'backup' => false,
+    }
+  }
+  else {
+    $_key_dir_purge = {}
   }
 
   file { "${_destination}/public":

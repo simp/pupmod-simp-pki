@@ -3,11 +3,12 @@ require 'spec_helper_acceptance'
 test_name 'pki::purge_key_dirs'
 
 describe 'pki::purge_key_dirs' do
+  # The copy is declared first and nothing orders it after the pki class, so
+  # the purge has to order them itself
   let(:manifest) do
     <<~EOM
-      include pki
       pki::copy { 'someapp': }
-      Class['pki'] -> Pki::Copy['someapp']
+      include pki
     EOM
   end
 
@@ -77,21 +78,23 @@ describe 'pki::purge_key_dirs' do
           on(host, "test -f #{base}/private/by_hand.pem")
         end
 
-        context "when the host's keys are missing from the server" do
-          def host_keydist(host, keydist_module)
-            "#{keydist_dir(host, keydist_module)}/#{fact_on(host, 'networking.fqdn')}"
+        context "when the host's public key is missing from the server" do
+          def host_pub(host, keydist_module)
+            fqdn = fact_on(host, 'networking.fqdn')
+            "#{keydist_dir(host, keydist_module)}/#{fqdn}/#{fqdn}.pub"
           end
 
-          before(:context) { on(host, "mv #{host_keydist(host, keydist_module)} /root/host_keydist.bak") }
+          before(:context) { on(host, "mv #{host_pub(host, keydist_module)} /root/host_pub.bak") }
 
-          after(:context) { on(host, "mv /root/host_keydist.bak #{host_keydist(host, keydist_module)}") }
+          after(:context) { on(host, "mv /root/host_pub.bak #{host_pub(host, keydist_module)}") }
 
-          it 'warns and does not purge' do
+          it 'purges neither directory' do
             set_hieradata_on(host, purge_hieradata)
-            result = apply_manifest_on(host, manifest, expect_failures: true)
+            on(host, "touch #{base}/public/by_hand.pub")
+            apply_manifest_on(host, manifest, expect_failures: true)
 
-            expect(result.stderr + result.stdout).to match(%r{pki: not purging #{base}/private})
             on(host, "test -f #{base}/private/by_hand.pem")
+            on(host, "test -f #{base}/public/by_hand.pub")
             on(host, "test -f #{base}/private/#{host_fqdn}.pem")
             on(host, "test -f #{base}/public/#{host_fqdn}.pub")
           end
@@ -105,7 +108,43 @@ describe 'pki::purge_key_dirs' do
             apply_manifest_on(host, manifest, catch_failures: true)
 
             on(host, "test ! -e #{base}/private/by_hand.pem")
+            on(host, "test ! -e #{base}/public/by_hand.pub")
             on(host, "test -f #{base}/private/#{host_fqdn}.pem")
+          end
+        end
+
+        context 'when the certname is not the FQDN' do
+          let(:alt) { 'alt.example.domain' }
+
+          before(:context) do
+            fqdn = fact_on(host, 'networking.fqdn')
+            dir = keydist_dir(host, keydist_module)
+            on(host, "mkdir -p #{dir}/alt.example.domain")
+            on(host, "cp #{dir}/#{fqdn}/#{fqdn}.pem #{dir}/alt.example.domain/alt.example.domain.pem")
+            on(host, "cp #{dir}/#{fqdn}/#{fqdn}.pub #{dir}/alt.example.domain/alt.example.domain.pub")
+          end
+
+          after(:context) do
+            on(host, "rm -rf #{keydist_dir(host, keydist_module)}/alt.example.domain")
+            on(host, "rm -f #{base}/private/alt.example.domain.pem #{base}/public/alt.example.domain.pub")
+          end
+
+          it 'keeps the FQDN-named key pair other modules read' do
+            set_hieradata_on(host, purge_hieradata.merge('pki::certname' => alt))
+            on(host, "touch #{base}/private/old.example.domain.pem")
+            apply_manifest_on(host, manifest, catch_failures: true)
+
+            on(host, "test -f #{base}/private/#{alt}.pem")
+            on(host, "test -f #{base}/public/#{alt}.pub")
+            on(host, "test -f #{base}/private/#{host_fqdn}.pem")
+            on(host, "test -f #{base}/public/#{host_fqdn}.pub")
+            on(host, "test -f #{app_dir}/private/#{host_fqdn}.pem")
+            on(host, "test ! -e #{base}/private/old.example.domain.pem")
+            on(host, "test ! -e #{app_dir}/private/old.example.domain.pem")
+          end
+
+          it 'is idempotent' do
+            apply_manifest_on(host, manifest, catch_changes: true)
           end
         end
       end

@@ -136,11 +136,13 @@ behind after the host's ``certname`` changed
 * **WARNING:** This is destructive. It also deletes any key material an
   administrator placed in these directories by hand. Removed files are not
   backed up to a filebucket.
-* The purge only happens when both key sources are ``puppet:///modules/``
-  URLs and both files exist on the server, so a missing key never leaves
-  the host without one. Otherwise a warning is logged and nothing is
-  purged.
-* ``pki::copy`` reads the same Hiera key to purge the copies it makes.
+* The purge runs only after both keys were retrieved in the same run. If
+  either key can't be retrieved, nothing is purged.
+* When ``certname`` differs from the host's FQDN, the FQDN-named key pair
+  is kept too, because other modules read keys named after the FQDN by
+  default.
+* ``pki::copy`` resources that copy ``$base`` purge their ``private`` and
+  ``public`` copies to match.
 * Off by default, and it has never been on by default, so a
   ``simp:defaults`` compliance profile must not enable it.
 
@@ -217,7 +219,6 @@ The following parameters are available in the `pki::copy` defined type:
 * [`destination`](#-pki--copy--destination)
 * [`owner`](#-pki--copy--owner)
 * [`group`](#-pki--copy--group)
-* [`purge_key_dirs`](#-pki--copy--purge_key_dirs)
 
 ##### <a name="-pki--copy--pki"></a>`pki`
 
@@ -298,20 +299,6 @@ Data type: `String`
 The group of the directories/files that get copied
 
 Default value: `'root'`
-
-##### <a name="-pki--copy--purge_key_dirs"></a>`purge_key_dirs`
-
-Data type: `Boolean`
-
-Remove files from the ``private`` and ``public`` copies that are no longer
-in ``$source``, so a key removed from the source is also removed here
-
-* **WARNING:** This is destructive. It also deletes anything placed in
-  those copies by hand. Removed files are not backed up to a filebucket.
-* Defaults to the ``pki::purge_key_dirs`` Hiera key, so one setting
-  controls both the source directories and every copy.
-
-Default value: `simplib::lookup('pki::purge_key_dirs', { 'default_value' => false })`
 
 ## Resource types
 
