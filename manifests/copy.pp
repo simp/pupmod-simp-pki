@@ -114,6 +114,26 @@ define pki::copy (
     }
   }
 
+  # Follow pki::purge_key_dirs only for copies of the pki class's own key
+  # directories, and only once the class has finished. The pki class must be
+  # in the catalog; this define includes it only when $pki is 'simp'.
+  $_purge_key_dirs = $pki and defined(Class['pki']) and $pki::purge_key_dirs and $source == $pki::base
+
+  if $_purge_key_dirs {
+    if $pki != 'simp' {
+      Class['pki'] -> Pki::Copy[$name]
+    }
+
+    $_key_dir_purge = {
+      'purge'  => true,
+      'force'  => true,
+      'backup' => false,
+    }
+  }
+  else {
+    $_key_dir_purge = {}
+  }
+
   file { "${_destination}/public":
     ensure    => 'directory',
     owner     => $owner,
@@ -122,7 +142,8 @@ define pki::copy (
     recurse   => true,
     source    => "${source}/public",
     seltype   => 'cert_t',
-    show_diff => false
+    show_diff => false,
+    *         => $_key_dir_purge,
   }
 
   file { "${_destination}/private":
@@ -133,7 +154,8 @@ define pki::copy (
     recurse   => true,
     source    => "${source}/private",
     seltype   => 'cert_t',
-    show_diff => false
+    show_diff => false,
+    *         => $_key_dir_purge,
   }
 
   file { "${_destination}/cacerts":

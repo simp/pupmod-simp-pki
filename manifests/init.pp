@@ -53,6 +53,24 @@
 #   * If set to ``true`` (the default), the ``/etc/pki/cacerts`` directory
 #     will have any non-recognized certificates removed.
 #
+# @param purge_key_dirs
+#   Remove every file and directory in ``${base}/private`` and
+#   ``${base}/public`` other than this host's key pair, such as keys left
+#   behind after the host's ``certname`` changed
+#
+#   * **WARNING:** This is destructive. It also deletes any key material an
+#     administrator placed in these directories by hand. Removed files are not
+#     backed up to a filebucket.
+#   * The purge runs only after both keys were retrieved in the same run. If
+#     either key can't be retrieved, nothing is purged.
+#   * When ``certname`` differs from the host's FQDN, the FQDN-named key pair
+#     is kept too, because other modules read keys named after the FQDN by
+#     default.
+#   * ``pki::copy`` resources that copy ``$base`` purge their ``private`` and
+#     ``public`` copies to match.
+#   * Off by default, and it has never been on by default, so a
+#     ``simp:defaults`` compliance profile must not enable it.
+#
 # @param cacerts_sources
 #   Modulepath to look in for the CA certs. Normally this is a special
 #   modulepath outside of the normal $codedir. The full path can be found
@@ -68,6 +86,7 @@ class pki (
   String                        $public_key_source  = "puppet:///modules/${module_name}/keydist/${certname}/${certname}.pub",
   Boolean                       $auditd             = simplib::lookup('simp_options::auditd', { 'default_value' => false }),
   Boolean                       $sync_purge         = true,
+  Boolean                       $purge_key_dirs     = false,
   Array[String]                 $cacerts_sources    = [
     "puppet:///modules/${module_name}/keydist/cacerts",
     "puppet:///modules/${module_name}/keydist/cacerts/${certname}/cacerts",
@@ -156,6 +175,39 @@ class pki (
     tag       => 'firstrun',
     seltype   => 'cert_t',
     show_diff => false,
+  }
+
+  if $purge_key_dirs {
+    # Keep this host's key pair. When the certname isn't the FQDN, also keep
+    # the FQDN-named pair, which other modules read by default.
+    $_fqdn = $facts.dig('networking', 'fqdn')
+    $_key_names = ($_fqdn =~ String[1] and $_fqdn != $certname) ? {
+      true    => [$certname, $_fqdn],
+      default => [$certname],
+    }
+
+    $_key_dirs = {
+      $private_key_dir => 'pem',
+      $public_key_dir  => 'pub',
+    }
+
+    $_key_dirs.each |$dir, $ext| {
+      # find's -name takes a glob, so escape any glob characters in the names
+      $_keep = $_key_names.map |$key_name| {
+        ['!', '-name', regsubst("${key_name}.${ext}", '([\\\\*?\[])', '\\\\\1', 'G')]
+      }
+      $_find = ['/usr/bin/find', $dir, '-mindepth', '1', '-maxdepth', '1'] + flatten($_keep)
+
+      # Requiring both keys means the purge is skipped when either key can't
+      # be retrieved, so the host is never left without a key.
+      exec { "pki purge ${dir}":
+        command => $_find + ['-exec', '/usr/bin/rm', '-rf', '--', '{}', '+'],
+        # find exits non-zero when its -exec command fails, so this succeeds
+        # only when there is nothing to remove
+        unless  => [$_find + ['-exec', '/usr/bin/false', '{}', '+']],
+        require => File[$private_key, $public_key],
+      }
+    }
   }
 
   # This is a temporary holding space for certs coming from the Puppet server.
